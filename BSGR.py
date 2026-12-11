@@ -8,6 +8,8 @@ from data_loader import load_mat
 from sklearn import metrics
 import warnings
 import time
+import argparse
+from config import get_config
 warnings.filterwarnings("ignore",category=Warning)
 
 
@@ -31,8 +33,7 @@ def initialize_q_v_u(K, n_min, n_max):
     u = 1.0 / (Kvq + delta)
 
     return u, q, v
-
-def sinkhorn_knopp_entropy(U, n_min, n_max, epsilon=0.001, max_iter=100, tol=1e-6, verbose=False):
+def sinkhorn_knopp_entropy(U, n_min, n_max, epsilon=0.001, max_iter=500, tol=1e-6, verbose=False):
 
     K = np.exp(U/ epsilon)  # Gibbs kernel
 
@@ -70,15 +71,13 @@ def discrete_rounding(F_soft, n_min, n_max):
     labels = np.argmax(F_soft, axis=1)
     counts = np.bincount(labels, minlength=c)
 
-
     for cls in range(c):
         while counts[cls] > n_max:
             idx = np.where(labels == cls)[0]
-            i = idx[np.argmin(F_soft[idx, cls])] 
+            i = idx[np.argmin(F_soft[idx, cls])]
             F_soft[i, cls] = -np.inf
             labels[i] = np.argmax(F_soft[i])
             counts = np.bincount(labels, minlength=c)
-
 
     for cls in range(c):
         while counts[cls] < n_min:
@@ -86,7 +85,7 @@ def discrete_rounding(F_soft, n_min, n_max):
             if counts[donor] <= n_min or donor == cls:
                 break
             idx = np.where(labels == donor)[0]
-            i = idx[np.argmax(F_soft[idx, cls])] 
+            i = idx[np.argmax(F_soft[idx, cls])]
             labels[i] = cls
             counts = np.bincount(labels, minlength=c)
 
@@ -94,91 +93,21 @@ def discrete_rounding(F_soft, n_min, n_max):
     F_hard[np.arange(n), labels] = 1
     return F_hard
 
+def SGR(W,n_iter,n_max,n_min,epsilon):
+    U = np.linalg.svd(W, full_matrices=False)[2][:c].T
+    F,U,s,OBJ = opt(W,U,n_iter,n_max,n_min,epsilon)
+    y_pred = np.argmax(F,axis=1)+1
+    return y_pred,F,U,s,OBJ
 
-def SGR(W, n_iter, n_max, n_min, c, init_method='svd', random_state=3):
-    """
-    SGR clustering.
-
-    Parameters
-    ----------
-    W : ndarray, shape (n, m)
-        Anchor graph.
-    n_iter : int
-        Number of iterations.
-    n_max : int or array-like
-        Upper bound of cluster size.
-    n_min : int or array-like
-        Lower bound of cluster size.
-    c : int
-        Number of clusters.
-    init_method : str
-        Initialization method for U:
-        - 'svd': SVD initialization
-        - 'random': random orthogonal initialization
-        - 'kmeans': KMeans-based initialization
-    random_state : int
-        Random seed.
-
-    Returns
-    -------
-    y_pred, F, U, s, OBJ
-    """
-
-    n, m = W.shape
-    rng = np.random.RandomState(random_state)
-
-    # =========================================================
-    # 1. SVD initialization
-    # =========================================================
-    if init_method == 'svd':
-
-        U = np.linalg.svd(
-            W,
-            full_matrices=False
-        )[2][:c].T
-
-    # =========================================================
-    # 2. Random initialization
-    # =========================================================
-    elif init_method == 'random':
-
-        # Random matrix: m x c
-        U_random = rng.randn(m, c)
-
-        # QR decomposition guarantees U^T U = I
-        U, _ = np.linalg.qr(U_random)
-
-        # Ensure correct dimension
-        U = U[:, :c]
-
-    else:
-        raise ValueError(
-            f"Unknown initialization method: {init_method}. "
-            f"Choose from ['svd', 'random']."
-        )
-
-    # Optimization
-    F, U, s, OBJ = opt(
-        W,
-        U,
-        n_iter,
-        n_max,
-        n_min
-    )
-
-    y_pred = np.argmax(F, axis=1) + 1
-
-    return y_pred, F, U, s, OBJ
-
-def opt(W, U, NITER,n_max,n_min):
-    s = 5
+def opt(W, U, NITER,n_max,n_min,epsilon):
+    s=3
     OBJ = []
     obj = 0
     for Iter in range(NITER):
         obj_prev = obj
     #update F
         H = 2*s*U.T@W.T
-        F = sinkhorn_knopp_entropy(H.T,n_min,n_max)
+        F = sinkhorn_knopp_entropy(H.T,n_min,n_max,epsilon)
         F = discrete_rounding(F, n_min, n_max)
     #update U
         H1 = 2*s*F.T@W
@@ -224,9 +153,7 @@ def purity_score(y_true, y_pred):
         y_voted_labels[y_pred==cluster] = winner
 
     return metrics.accuracy_score(y_true, y_voted_labels)
-
 from sklearn.metrics.cluster import contingency_matrix
-
 def F_score(labels_true, labels_pred):
     cm = contingency_matrix(labels_true, labels_pred)
 
@@ -242,8 +169,6 @@ def F_score(labels_true, labels_pred):
     recall = tp / (tp + fn + 1e-12)
 
     return 2 * precision * recall / (precision + recall + 1e-12)
-
-
 def NE(y_pred):
     n = len(y_pred)
     ar, num = np.unique(y_pred, return_counts=True)
@@ -253,50 +178,78 @@ def NE(y_pred):
         ne = ne + (num[i]/n)*np.log(num[i]/n)
     return (-1/np.log(c))*ne
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="SAGC clustering")
+
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="USPS"
+    )
+
+    # Optional overrides; None means use config.py.
+    parser.add_argument("--data_path", type=str, default=None)
+    parser.add_argument("--epsilon", type=float, default=None)
+    parser.add_argument("--anchor_ratio", type=int, default=None)
+    parser.add_argument("--anchor_neighbors", type=int, default=None)
+    parser.add_argument("--normalization", type=bool, default=None)
+
+    return parser.parse_args()
+
 if __name__=="__main__":
-    X,GT = load_mat('data/JAFFE.mat')
+
+    args = parse_args()
+
+    overrides = {
+        "data_path": args.data_path,
+        "epsilon": args.epsilon,
+        "anchor_ratio": args.anchor_ratio,
+        "anchor_neighbors": args.anchor_neighbors,
+        "normalization": args.normalization,
+    }
+
+    config = get_config(
+        args.dataset,
+        overrides=overrides
+    )
+
+    X, GT = load_mat(config["data_path"])
     GT = GT.reshape(np.max(GT.shape), )
     n_cluster = len(np.unique(GT))
     N = X.shape[0]
-    print(N)
-    # X = (X - X.mean(axis=1, keepdims=True)) / X.std(axis=1, keepdims=True)
-    m = n_cluster*5
-    print(m)
     GT = GT.reshape(np.max(GT.shape), )
     c = n_cluster
-    Max_list = [np.floor(1.0 * N / c), np.floor(1.5 * N / c), np.floor(2.0 * N / c), np.floor(2.5 * N / c),
+    if config["normalization"]:
+        for j in range(N):
+            X[j, :] = (X[j, :] - np.mean(X[j, :])) / np.std(X[j, :])
+    m = int(config["anchor_ratio"]*c)
+    k = int(config["anchor_neighbors"])
+    epsilon = config["epsilon"]
+
+    Max_list = [np.ceil(1.0 * N / c), np.floor(1.5 * N / c), np.floor(2.0 * N / c), np.floor(2.5 * N / c),
                 np.floor(5.0 * N / c)]
     Min_list = [np.floor(0.8 * N / c), np.floor(0.6 * N / c), np.floor(0.4 * N / c), np.floor(0.2 * N / c)]
     print(Max_list)
     print(Min_list)
     print(np.unique(GT, return_counts=True)[1])
+    ACC_res = []
+    NMI_res = []
+    Purtiy_res = []
+    ARI_res = []
+    F1_res = []
+    W = ancher_W(X, m, k)
     for i in range(5):
         for j in range(4):
-            ACC_res = []
-            NMI_res = []
-            Purtiy_res = []
-            ARI_res = []
-            F1_res = []
-            for inter in range(1):
-                W = ancher_W(X, m, 5)
-                t1 = time.time()
-                y_pred,F,U,s,OBJ= SGR(W, 10,Max_list[i],Min_list[j],c,init_method="random")
-                t2 = time.time()
-                print(OBJ)
-                t2 = time.time()
-                print(t2-t1)
-                print(np.unique(y_pred, return_counts=True)[1])
-                print(NE(y_pred))
-                ACC = acc(GT,y_pred)
-                NMI = metrics.normalized_mutual_info_score(GT,y_pred)
-                Purity = purity_score(GT,y_pred)
-                ARI = metrics.adjusted_rand_score(GT, y_pred)
-                F1_score = F_score(GT, y_pred)
-                print('clustering accuracy: {}, NMI: {}, Purity: {},ARI:{},F1:{}'.format(ACC,NMI,Purity,ARI,F1_score))
-                print(Max_list[i],Min_list[j])
-                ACC_res.append(ACC)
-                NMI_res.append(NMI)
-                Purtiy_res.append(Purity)
-                ARI_res.append(ARI)
-                F1_res.append(F1_score)
+            t1 = time.time()
+            y_pred,F,U,s,OBJ= SGR(W,10,Max_list[i],Min_list[j],epsilon)
+            print(OBJ)
+            t2 = time.time()
+            print(t2-t1)
+            print(np.unique(y_pred, return_counts=True)[1])
+            print(NE(y_pred))
+            ACC = acc(GT,y_pred)
+            NMI = metrics.normalized_mutual_info_score(GT,y_pred)
+            Purity = purity_score(GT,y_pred)
+            ARI = metrics.adjusted_rand_score(GT, y_pred)
+            print('clustering accuracy: {}, NMI: {}, Purity: {},ARI:{}'.format(ACC,NMI,Purity,ARI))
 
