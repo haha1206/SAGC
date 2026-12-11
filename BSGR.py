@@ -184,7 +184,7 @@ def parse_args():
     parser.add_argument(
         "--dataset",
         type=str,
-        default="USPS"
+        default="MPEG7"
     )
 
     # Optional overrides; None means use config.py.
